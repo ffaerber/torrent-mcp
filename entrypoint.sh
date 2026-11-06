@@ -1,7 +1,7 @@
 #!/bin/sh
 # Brings up the WireGuard tunnel (when WG_CONFIG_FILE is set) with a kill
-# switch, then runs torrent-mcp as nobody with every torrent socket bound to
-# the tunnel.
+# switch and DNS through the tunnel, then runs torrent-mcp as PUID:PGID
+# (default nobody) with every torrent socket bound to the tunnel.
 #
 # Kill switch: only the tunnel, loopback, private networks (the swarm overlay
 # that /mcp and /metrics are reached over) and the WireGuard endpoint itself
@@ -11,6 +11,10 @@
 # The tunnel is set up by hand rather than with wg-quick: wg-quick always
 # writes net.ipv4.conf.all.src_valid_mark, and /proc/sys is read-only in a
 # container (compose sets that sysctl instead), and it wants resolvconf for DNS=.
+#
+# DNS: the config's DNS servers replace docker's resolver, so lookups (trackers,
+# search, .torrent URLs) go through the tunnel too, and fail when it is down.
+# torrent-mcp needs no swarm service names.
 set -eu
 
 conf_value() { # first value of key $1 in the config, e.g. "Endpoint"
@@ -71,10 +75,26 @@ if [ -n "${WG_CONFIG_FILE:-}" ]; then
   ip -4 rule add table main suppress_prefixlength 0
   echo "wg0 up via $ep_host:$ep_port"
   export BIND_DEVICE=wg0
+
+  dns=$(conf_value DNS | tr ',' '\n' | tr -d ' ' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || true)
+  if [ -n "$dns" ]; then
+    # resolv.conf is a bind mount: rewrite it in place.
+    printf 'nameserver %s\n' $dns > /etc/resolv.conf
+    echo "DNS via the tunnel: $(echo $dns)"
+  else
+    echo "no DNS = in $WG_CONFIG_FILE: name lookups use docker's resolver, outside the tunnel" >&2
+  fi
 fi
 
-# The service runs as nobody; mounted volumes start out root-owned.
-mkdir -p "${DOWNLOAD_DIR:-/downloads}" "${STATE_DIR:-/state}"
-chown nobody:nobody "${DOWNLOAD_DIR:-/downloads}" "${STATE_DIR:-/state}"
+# The service runs as PUID:PGID (e.g. the owner of the media library); mounted
+# volumes may start out root-owned or belong to an earlier user.
+user="${PUID:-65534}:${PGID:-65534}"
+download="${DOWNLOAD_DIR:-/downloads}"
+incomplete="${INCOMPLETE_DIR:-$download/incomplete}"
+mkdir -p "$download" "$incomplete" "${STATE_DIR:-/state}"
+chown "$user" "$download"
+chown -R "$user" "$incomplete" "${STATE_DIR:-/state}"
 
-exec su-exec nobody:nobody /usr/local/bin/torrent-mcp "$@"
+# Files must be readable by whoever serves them (Jellyfin, File Browser).
+umask "${UMASK:-022}"
+exec su-exec "$user" /usr/local/bin/torrent-mcp "$@"

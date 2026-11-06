@@ -1,6 +1,8 @@
 //! Prometheus text for the torrents, one series per torrent labelled by
-//! info_hash and name. librqbit's session-wide counters are appended by main.
+//! info_hash, name and queue. librqbit's session-wide counters are appended by
+//! main.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use serde::Serialize;
@@ -11,6 +13,8 @@ pub struct Row {
     pub id: usize,
     pub info_hash: String,
     pub name: String,
+    /// The queue its files go to once finished (see `queues`).
+    pub queue: Option<String>,
     /// initializing, live, paused or error.
     pub state: String,
     pub finished: bool,
@@ -25,8 +29,12 @@ pub struct Row {
     /// Seconds until done at the current speed; None when finished or stalled.
     pub eta_secs: Option<u64>,
     pub error: Option<String>,
-    /// True when the seed policy paused it.
+    /// True when the seed policy paused it (torrents without a queue only;
+    /// queued torrents are removed instead and show up under `completed`).
     pub seeding_done: bool,
+    /// Its files are in the queue's folder now; if it is still listed, it is
+    /// seeding (from the incomplete folder) until its seed limit.
+    pub moved: bool,
 }
 
 impl Row {
@@ -49,7 +57,10 @@ pub fn render(rows: &[Row]) -> String {
     let mut out = String::new();
     let labels: Vec<String> = rows
         .iter()
-        .map(|r| format!("info_hash=\"{}\",name=\"{}\"", escape(&r.info_hash), escape(&r.name)))
+        .map(|r| {
+            let q = r.queue.as_deref().unwrap_or("");
+            format!("info_hash=\"{}\",name=\"{}\",queue=\"{}\"", escape(&r.info_hash), escape(&r.name), escape(q))
+        })
         .collect();
 
     let mut gauge = |name: &str, help: &str, value: &dyn Fn(&Row) -> Option<f64>| {
@@ -86,6 +97,17 @@ pub fn render(rows: &[Row]) -> String {
     out
 }
 
+/// Torrents whose files reached each queue, ever.
+pub fn render_moved(moved: &BTreeMap<String, u64>) -> String {
+    let mut out = String::from(
+        "# HELP torrent_mcp_moved_total Finished torrents moved to each queue's folder.\n# TYPE torrent_mcp_moved_total counter\n",
+    );
+    for (q, n) in moved {
+        let _ = writeln!(out, "torrent_mcp_moved_total{{queue=\"{}\"}} {n}", escape(q));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +116,7 @@ mod tests {
         Row {
             info_hash: "abc".into(),
             name: "Debian \"12\"".into(),
+            queue: Some("files".into()),
             state: "live".into(),
             total_bytes: 1000,
             progress_bytes: 250,
@@ -108,7 +131,7 @@ mod tests {
     #[test]
     fn one_series_per_torrent() {
         let m = render(&[row()]);
-        let l = r#"info_hash="abc",name="Debian \"12\"""#;
+        let l = r#"info_hash="abc",name="Debian \"12\"",queue="files""#;
         assert!(m.contains(&format!("torrent_mcp_torrent_progress_ratio{{{l}}} 0.25\n")), "{m}");
         assert!(m.contains(&format!("torrent_mcp_torrent_share_ratio{{{l}}} 0.5\n")));
         assert!(m.contains(&format!("torrent_mcp_torrent_peers{{{l}}} 3\n")));
@@ -116,6 +139,13 @@ mod tests {
         assert!(m.contains(&format!("torrent_mcp_torrent_state{{{l},state=\"live\"}} 1\n")));
         assert!(m.contains(&format!("torrent_mcp_torrent_state{{{l},state=\"paused\"}} 0\n")));
         assert!(m.contains("torrent_mcp_torrents{state=\"live\"} 1\n"));
+    }
+
+    #[test]
+    fn moved_counter() {
+        let m = render_moved(&BTreeMap::from([("movies".to_string(), 3)]));
+        assert!(m.contains("# TYPE torrent_mcp_moved_total counter\n"));
+        assert!(m.ends_with("torrent_mcp_moved_total{queue=\"movies\"} 3\n"));
     }
 
     #[test]
