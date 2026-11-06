@@ -7,23 +7,42 @@
 # that /mcp and /metrics are reached over) and the WireGuard endpoint itself
 # may leave the container. If the tunnel drops, torrent traffic has nowhere to
 # go instead of falling back to the home IP.
+#
+# The tunnel is set up by hand rather than with wg-quick: wg-quick always
+# writes net.ipv4.conf.all.src_valid_mark, and /proc/sys is read-only in a
+# container (compose sets that sysctl instead), and it wants resolvconf for DNS=.
 set -eu
 
-if [ -n "${WG_CONFIG_FILE:-}" ]; then
-  # DNS= needs resolvconf, which a container doesn't have; lookups go to
-  # docker's resolver instead (tracker names only, never peer traffic).
-  umask 077
-  grep -viE '^[[:space:]]*DNS[[:space:]]*=' "$WG_CONFIG_FILE" > /etc/wireguard/wg0.conf
+conf_value() { # first value of key $1 in the config, e.g. "Endpoint"
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//Ip" "$WG_CONFIG_FILE" | head -n1 | tr -d '\r'
+}
 
-  # The endpoint the tunnel itself talks to, e.g. "Endpoint = 1.2.3.4:51820".
-  endpoint=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /etc/wireguard/wg0.conf | head -n1)
+if [ -n "${WG_CONFIG_FILE:-}" ]; then
+  [ "$(cat /proc/sys/net/ipv4/conf/all/src_valid_mark)" = 1 ] || {
+    echo "set the sysctl net.ipv4.conf.all.src_valid_mark=1 on the container" >&2; exit 1; }
+
+  endpoint=$(conf_value Endpoint)
   ep_host=${endpoint%:*}
   ep_port=${endpoint##*:}
   [ -n "$ep_host" ] && [ -n "$ep_port" ] || { echo "no Endpoint in $WG_CONFIG_FILE" >&2; exit 1; }
-
+  # A hostname is resolved now, while DNS still works; the kill switch then
+  # allows exactly that address.
   case "$ep_host" in
-    *[!0-9.]*) echo "Endpoint must be an IPv4 address (the kill switch allows only it), got $ep_host" >&2; exit 1 ;;
+    *[!0-9.]*)
+      ip=$(getent ahostsv4 "$ep_host" | awk 'NR == 1 {print $1}')
+      [ -n "$ip" ] || { echo "cannot resolve the WireGuard endpoint $ep_host" >&2; exit 1; }
+      echo "endpoint $ep_host is $ip"
+      ep_host=$ip ;;
   esac
+  # IPv4 tunnel addresses only (the session is IPv4 only).
+  addresses=$(conf_value Address | tr ',' '\n' | tr -d ' ' | grep -E '^[0-9.]+/[0-9]+$' || true)
+  [ -n "$addresses" ] || { echo "no IPv4 Address in $WG_CONFIG_FILE" >&2; exit 1; }
+
+  # What `wg` itself understands: the config minus wg-quick's own keys, with
+  # the endpoint as an address.
+  umask 077
+  grep -viE '^[[:space:]]*(Address|DNS|MTU|Table|SaveConfig|PreUp|PostUp|PreDown|PostDown)[[:space:]]*=' "$WG_CONFIG_FILE" \
+    | sed -E "s/^([[:space:]]*Endpoint[[:space:]]*=[[:space:]]*).*/\1$ep_host:$ep_port/I" > /tmp/wg0.conf
 
   iptables -F OUTPUT
   iptables -A OUTPUT -o lo -j ACCEPT
@@ -38,7 +57,19 @@ if [ -n "${WG_CONFIG_FILE:-}" ]; then
   ip6tables -F OUTPUT 2>/dev/null || true
   ip6tables -P OUTPUT DROP 2>/dev/null || true
 
-  wg-quick up wg0
+  # What wg-quick does for AllowedIPs = 0.0.0.0/0: everything not marked as
+  # the tunnel's own packets goes to table 51820, whose default route is wg0;
+  # more specific routes in main (the overlay networks) still win.
+  ip link add wg0 type wireguard
+  wg setconf wg0 /tmp/wg0.conf
+  rm -f /tmp/wg0.conf
+  for a in $addresses; do ip -4 address add "$a" dev wg0; done
+  ip link set mtu 1420 up dev wg0
+  wg set wg0 fwmark 51820
+  ip -4 route add 0.0.0.0/0 dev wg0 table 51820
+  ip -4 rule add not fwmark 51820 table 51820
+  ip -4 rule add table main suppress_prefixlength 0
+  echo "wg0 up via $ep_host:$ep_port"
   export BIND_DEVICE=wg0
 fi
 

@@ -54,7 +54,7 @@ For NordVPN, `scripts/nordlynx-conf.sh` builds the config from an access token a
 This needs:
 - `cap_add: [NET_ADMIN]`;
 - the sysctl `net.ipv4.conf.all.src_valid_mark=1`;
-- an `Endpoint` given as an IPv4 address.
+- an `Endpoint`. A hostname is resolved once at start, before the kill switch locks down; the switch then allows only that address.
 
 ## Metrics
 
