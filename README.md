@@ -49,6 +49,8 @@ When `WG_CONFIG_FILE` is set, the entrypoint does three things:
 
 If the tunnel drops, torrent traffic stops; it never falls back to the home IP.
 
+For NordVPN, `scripts/nordlynx-conf.sh` builds the config from an access token and pipes it straight into a docker secret, so the key is never printed. The script's header shows the command. `DNS =` lines are ignored, because a container has no resolvconf; tracker lookups use docker's resolver.
+
 This needs:
 - `cap_add: [NET_ADMIN]`;
 - the sysctl `net.ipv4.conf.all.src_valid_mark=1`;

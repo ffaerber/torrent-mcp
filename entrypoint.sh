@@ -10,7 +10,10 @@
 set -eu
 
 if [ -n "${WG_CONFIG_FILE:-}" ]; then
-  install -m 600 "$WG_CONFIG_FILE" /etc/wireguard/wg0.conf
+  # DNS= needs resolvconf, which a container doesn't have; lookups go to
+  # docker's resolver instead (tracker names only, never peer traffic).
+  umask 077
+  grep -viE '^[[:space:]]*DNS[[:space:]]*=' "$WG_CONFIG_FILE" > /etc/wireguard/wg0.conf
 
   # The endpoint the tunnel itself talks to, e.g. "Endpoint = 1.2.3.4:51820".
   endpoint=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /etc/wireguard/wg0.conf | head -n1)
