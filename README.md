@@ -1,0 +1,78 @@
+# torrent-mcp
+
+A BitTorrent client for agents. There is no web UI:
+
+- **Agents** drive it through MCP: streamable HTTP at `/mcp`, with a bearer token.
+- **People** watch it in Grafana through the Prometheus metrics at `/metrics`.
+
+It is built on [librqbit](https://crates.io/crates/librqbit) and the official Rust MCP SDK [rmcp](https://crates.io/crates/rmcp).
+
+## Tools
+
+| tool | what it does |
+|---|---|
+| `add` | Adds a magnet link or an http(s) `.torrent` URL. Optional arguments: `folder` (inside the download directory), `paused`, `only_files`, `seed_policy`. |
+| `list` | Shows every torrent: state, progress, speeds, peers, share ratio and ETA. |
+| `status` | Shows one torrent, plus its files (index, size, included, downloaded) and its effective seed policy. |
+| `select_files` | Downloads only the given file indexes. |
+| `pause` / `resume` | Stops or restarts downloading and seeding. |
+| `remove` | Forgets a torrent. Its files are kept unless `delete_files` is true. |
+| `set_seed_policy` | Sets when a finished torrent stops seeding: a share `ratio` and/or `hours`, whichever comes first. It applies to one torrent, or to all torrents as the default when no `id` is given. |
+
+A typical agent flow:
+1. `add` with `paused: true`.
+2. `status` to see the files.
+3. `select_files` to pick some.
+4. `resume`.
+5. `status` until `finished` is true.
+
+Once a finished torrent reaches its seed policy, it is paused and `seeding_done` becomes true.
+
+## Configuration (environment)
+
+| variable | default | |
+|---|---|---|
+| `MCP_TOKEN_FILE` | – | File holding the bearer token (a docker secret). `MCP_TOKEN` works too. The service refuses to start without a token, or with one under 16 characters. |
+| `DOWNLOAD_DIR` | `/downloads` | |
+| `STATE_DIR` | `/state` | Session, DHT and seed-policy state; keep it on a volume. |
+| `LISTEN` | `0.0.0.0:8080` | Serves `/mcp`, `/metrics` and `/health`. |
+| `PEER_PORT` | `6881` | Incoming peers (TCP) and DHT (UDP). Use the port your VPN forwards. |
+| `SEED_RATIO`, `SEED_HOURS` | unset (no limit) | The first default seed policy. After that, `set_seed_policy` changes it, and the change survives restarts. |
+| `WG_CONFIG_FILE` | – | A WireGuard config (a docker secret). See below. |
+
+## VPN and kill switch
+
+When `WG_CONFIG_FILE` is set, the entrypoint does three things:
+1. Brings up `wg0` from that config.
+2. Locks down outgoing traffic. Only these may leave the container: the tunnel, loopback, private networks (the swarm overlay that `/mcp` and `/metrics` are reached over) and the WireGuard endpoint.
+3. Starts the service as `nobody`, with every peer, tracker and DHT socket bound to `wg0`.
+
+If the tunnel drops, torrent traffic stops; it never falls back to the home IP.
+
+This needs:
+- `cap_add: [NET_ADMIN]`;
+- the sysctl `net.ipv4.conf.all.src_valid_mark=1`;
+- an `Endpoint` given as an IPv4 address.
+
+## Metrics
+
+Per torrent, labelled `info_hash` and `name`:
+
+```
+torrent_mcp_torrent_{size,downloaded,uploaded}_bytes
+torrent_mcp_torrent_{download,upload}_speed_bytes
+torrent_mcp_torrent_{progress,share}_ratio
+torrent_mcp_torrent_peers, _peers_seen, _eta_seconds
+torrent_mcp_torrent_finished, _seeding_done
+torrent_mcp_torrent_state{state=...}
+```
+
+The service also exports `torrent_mcp_torrents{state}`, plus librqbit's session counters (`rqbit_*`).
+
+## Build
+
+```
+docker build -t torrent-mcp .        # runs cargo test as part of the build
+```
+
+CI runs on every push to `main`. It builds and pushes `ghcr.io/ffaerber/torrent-mcp:latest` and `:<sha>`. The homelab stack pins `:<sha>`.
