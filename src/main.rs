@@ -80,7 +80,7 @@ impl Config {
             seed_default: Policy { ratio: env_parse("SEED_RATIO")?, hours: env_parse("SEED_HOURS")? },
             seed_check: Duration::from_secs(env_parse("SEED_CHECK_SECS")?.unwrap_or(30)),
             apibay_url: env("APIBAY_URL").unwrap_or("https://apibay.org".into()),
-            yts_url: env("YTS_URL").unwrap_or("https://yts.mx".into()),
+            yts_url: env("YTS_URL").unwrap_or("https://movies-api.accel.li".into()),
         })
     }
 }

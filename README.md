@@ -71,7 +71,7 @@ Seed limits: a torrent's own limits come first, then its queue's, then the defau
 | `QUEUES_FILE` | – | The queues (see above). |
 | `PUID`, `PGID` | `65534` (nobody) | The user the service runs as, e.g. the owner of the media library. |
 | `UMASK` | `022` | Use `002` when the readers (Jellyfin, File Browser) share the group. |
-| `APIBAY_URL`, `YTS_URL` | `https://apibay.org`, `https://yts.mx` | Indexer addresses, for when a mirror moves. |
+| `APIBAY_URL`, `YTS_URL` | `https://apibay.org`, `https://movies-api.accel.li` (YTS) | Indexer addresses, for when a mirror moves. |
 | `STATE_DIR` | `/state` | Session, DHT and seed-policy state; keep it on a volume. |
 | `LISTEN` | `0.0.0.0:8080` | Serves `/mcp`, `/metrics` and `/health`. |
 | `PEER_PORT` | `6881` | Incoming peers (TCP) and DHT (UDP). Use the port your VPN forwards. |
