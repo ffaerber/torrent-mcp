@@ -123,3 +123,7 @@ docker build -t torrent-mcp .        # runs cargo test as part of the build
 ```
 
 CI (GitHub Actions) runs on every push to `main`. It runs the tests, then builds and pushes `ghcr.io/ffaerber/torrent-mcp:latest` and `:<sha>`. Pin `:<sha>` in deployments.
+
+## License
+
+[MIT](LICENSE)

@@ -2,6 +2,7 @@
 name = "torrent-mcp"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
