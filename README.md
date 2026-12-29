@@ -122,4 +122,4 @@ The service also exports:
 docker build -t torrent-mcp .        # runs cargo test as part of the build
 ```
 
-CI runs on every push to `main`. It builds and pushes `ghcr.io/ffaerber/torrent-mcp:latest` and `:<sha>`. The homelab stack pins `:<sha>`.
+CI (GitHub Actions) runs on every push to `main`. It runs the tests, then builds and pushes `ghcr.io/ffaerber/torrent-mcp:latest` and `:<sha>`. Pin `:<sha>` in deployments.
