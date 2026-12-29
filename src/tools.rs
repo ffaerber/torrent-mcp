@@ -320,8 +320,8 @@ pub struct AddArgs {
 pub struct SearchArgs {
     /// What to look for, e.g. "Sintel 2010" or "debian 13 netinst".
     pub query: String,
-    /// Which indexers to ask: "apibay" (everything) and/or "yts" (movies
-    /// only). Default: all that are enabled here.
+    /// Which indexers to ask: "apibay" (everything), "yts" (movies only)
+    /// and/or "huggingbay" (AI models and datasets with an open licence). Default: all that are enabled here.
     pub providers: Option<Vec<String>>,
     /// Most results to return, best-seeded first. Default 20, at most 100.
     pub limit: Option<usize>,
@@ -394,7 +394,7 @@ impl Tools {
         Self { engine, tool_router }
     }
 
-    #[tool(description = "Search torrent indexers. The search goes out through the VPN. Returns names, sizes, seeders and a magnet link to pass to `add`, best-seeded first.")]
+    #[tool(description = "Search torrent indexers. The search goes out through the VPN. Returns names, sizes, seeders and what to pass to `add`: the torrent_url if there is one, else the magnet link; best-seeded first.")]
     async fn search(&self, Parameters(a): Parameters<SearchArgs>) -> Result<CallToolResult, ErrorData> {
         let query = a.query.trim();
         if query.is_empty() {

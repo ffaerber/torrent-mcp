@@ -43,6 +43,7 @@ struct Config {
     seed_check: Duration,
     apibay_url: String,
     yts_url: String,
+    huggingbay_url: String,
     search_providers: Vec<String>,
 }
 
@@ -82,6 +83,7 @@ impl Config {
             seed_check: Duration::from_secs(env_parse("SEED_CHECK_SECS")?.unwrap_or(30)),
             apibay_url: env("APIBAY_URL").unwrap_or("https://apibay.org".into()),
             yts_url: env("YTS_URL").unwrap_or("https://movies-api.accel.li".into()),
+            huggingbay_url: env("HUGGINGBAY_URL").unwrap_or("https://thehuggingbay.io".into()),
             // Not env(): set but empty means no search, unset means all.
             search_providers: search::enabled(std::env::var("SEARCH_PROVIDERS").ok().as_deref())
                 .map_err(|e| anyhow::anyhow!("SEARCH_PROVIDERS: {e}"))?,
@@ -187,7 +189,13 @@ async fn main() -> anyhow::Result<()> {
     let engine = Arc::new(Engine {
         api: Api::new(session, None),
         seed: Mutex::new(Store::load(cfg.state_dir.join("seed.json"), cfg.seed_default)),
-        search: Search::new(cfg.bind_device.as_deref(), cfg.apibay_url.clone(), cfg.yts_url.clone(), cfg.search_providers.clone())?,
+        search: Search::new(
+            cfg.bind_device.as_deref(),
+            cfg.apibay_url.clone(),
+            cfg.yts_url.clone(),
+            cfg.huggingbay_url.clone(),
+            cfg.search_providers.clone(),
+        )?,
         incomplete: cfg.incomplete_dir.clone(),
         queues: cfg.queues.clone(),
     });

@@ -5,6 +5,8 @@
 //! Providers:
 //! - apibay: The Pirate Bay's JSON API, all categories.
 //! - yts: movies only, with quality and codec per torrent.
+//! - huggingbay: The Hugging Bay (thehuggingbay.io), AI models and datasets
+//!   whose licences allow passing them on.
 
 use std::time::Duration;
 
@@ -12,7 +14,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-pub const PROVIDERS: &[&str] = &["apibay", "yts"];
+pub const PROVIDERS: &[&str] = &["apibay", "yts", "huggingbay"];
 
 /// The providers to search, from SEARCH_PROVIDERS: unset means all of them,
 /// empty or "none" means no search at all.
@@ -53,8 +55,12 @@ pub struct Hit {
     pub seeders: u64,
     pub leechers: u64,
     pub info_hash: String,
-    /// Pass this to `add`.
+    /// Pass this to `add`, unless there is a `torrent_url`.
     pub magnet: String,
+    /// The .torrent file's address, when the provider has one: better for
+    /// `add` than the magnet, as no peer has to send the file list first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub torrent_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +68,16 @@ pub struct Hit {
     /// Unix seconds, when the provider says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub added: Option<u64>,
+    /// The licence, when the provider says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// Where the original is published, when the provider says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// Whether the provider says it compared the files with the original's
+    /// checksums.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<bool>,
 }
 
 pub fn magnet(hash: &str, name: &str) -> String {
@@ -119,6 +135,7 @@ pub fn parse_apibay(body: &Value) -> Vec<Hit> {
             Some(Hit {
                 provider: "apibay",
                 magnet: magnet(hash, &name),
+                torrent_url: None,
                 size_bytes: num(&r["size"]),
                 seeders: num(&r["seeders"]),
                 leechers: num(&r["leechers"]),
@@ -126,6 +143,9 @@ pub fn parse_apibay(body: &Value) -> Vec<Hit> {
                 category: Some(apibay_category(num(&r["category"])).into()),
                 imdb: text(&r["imdb"]),
                 added: Some(num(&r["added"])).filter(|a| *a > 0),
+                license: None,
+                source_url: None,
+                verified: None,
                 name,
             })
         })
@@ -149,6 +169,7 @@ pub fn parse_yts(body: &Value) -> Vec<Hit> {
                 Some(Hit {
                     provider: "yts",
                     magnet: magnet(hash, &name),
+                    torrent_url: None,
                     size_bytes: num(&t["size_bytes"]),
                     seeders: num(&t["seeds"]),
                     leechers: num(&t["peers"]),
@@ -156,8 +177,61 @@ pub fn parse_yts(body: &Value) -> Vec<Hit> {
                     category: Some("movies".into()),
                     imdb: imdb.clone(),
                     added: Some(num(&t["date_uploaded_unix"])).filter(|a| *a > 0),
+                    license: None,
+                    source_url: None,
+                    verified: None,
                     name,
                 })
+            })
+        })
+        .collect()
+}
+
+/// The Hugging Bay's category codes.
+fn huggingbay_category(code: &str) -> &'static str {
+    match code {
+        "llm" => "language models",
+        "emb" => "embeddings",
+        "vis" => "vision models",
+        "aud" => "audio models",
+        "agt" => "agents",
+        "data" => "datasets",
+        "app" => "applications",
+        _ => "other",
+    }
+}
+
+/// The Hugging Bay answers a list, each entry with its licence and original.
+/// base is the site's address. Its web seeds are not passed on: librqbit
+/// downloads from peers only. They are few, and with a magnet alone none may
+/// send the file list, so each hit has its .torrent file too.
+pub fn parse_huggingbay(body: &Value, base: &str) -> Vec<Hit> {
+    body.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let hash = r["infohash"].as_str()?.trim();
+            if !is_hash(hash) {
+                return None;
+            }
+            let name = text(&r["name"])?;
+            Some(Hit {
+                provider: "huggingbay",
+                magnet: magnet(hash, &name),
+                torrent_url: Some(format!("{base}/torrent/{}.torrent", hash.to_ascii_lowercase())),
+                size_bytes: num(&r["size_bytes"]),
+                seeders: num(&r["seeds"]),
+                leechers: num(&r["leechers"]),
+                info_hash: hash.to_ascii_lowercase(),
+                category: Some(huggingbay_category(r["category"].as_str().unwrap_or_default()).into()),
+                imdb: None,
+                added: None,
+                license: text(&r["license"]),
+                source_url: text(&r["source_url"]).filter(|u| u.starts_with("https://")),
+                // 0 unverified, 1 by the community, 2 by a captain, who
+                // hashed the files again and compared them.
+                verified: Some(num(&r["verified"]) >= 2),
+                name,
             })
         })
         .collect()
@@ -167,6 +241,7 @@ pub struct Search {
     http: reqwest::Client,
     apibay: String,
     yts: String,
+    huggingbay: String,
     /// The providers that may be searched; none: there is no search tool.
     pub providers: Vec<String>,
 }
@@ -176,6 +251,7 @@ impl Search {
         bind_device: Option<&str>,
         apibay: String,
         yts: String,
+        huggingbay: String,
         providers: Vec<String>,
     ) -> anyhow::Result<Search> {
         let mut b = reqwest::Client::builder()
@@ -188,6 +264,7 @@ impl Search {
             http: b.build()?,
             apibay: apibay.trim_end_matches('/').into(),
             yts: yts.trim_end_matches('/').into(),
+            huggingbay: huggingbay.trim_end_matches('/').into(),
             providers,
         })
     }
@@ -211,6 +288,12 @@ impl Search {
                 &self
                     .get(&format!("{}/api/v2/list_movies.json", self.yts), &[("query_term", query), ("limit", "20")])
                     .await?,
+            )),
+            "huggingbay" => Ok(parse_huggingbay(
+                &self
+                    .get(&format!("{}/api/torrents", self.huggingbay), &[("q", query), ("sort", "seeds"), ("limit", "50")])
+                    .await?,
+                &self.huggingbay,
             )),
             other => Err(format!("unknown provider {other:?}; known: {}", PROVIDERS.join(", "))),
         }
@@ -262,7 +345,14 @@ mod tests {
 
     #[tokio::test]
     async fn asks_only_enabled_providers() {
-        let s = Search::new(None, "http://127.0.0.1:9".into(), "http://127.0.0.1:9".into(), vec!["yts".into()]).unwrap();
+        let s = Search::new(
+            None,
+            "http://127.0.0.1:9".into(),
+            "http://127.0.0.1:9".into(),
+            "http://127.0.0.1:9".into(),
+            vec!["yts".into()],
+        )
+        .unwrap();
         let (hits, errors) = s.run("x", &["apibay".into()], 5).await;
         assert!(hits.is_empty());
         assert_eq!(errors, ["apibay: not searched here; available: yts"]);
@@ -299,6 +389,30 @@ mod tests {
         assert_eq!(hits[1].name, "Sintel (2010) [1080p web x265] [YTS]");
         assert_eq!(hits[1].seeders, 30);
         assert!(parse_yts(&json!({"status":"ok","data":{"movie_count":0}})).is_empty());
+    }
+
+    #[test]
+    fn huggingbay() {
+        let body = json!([
+            {"infohash":H1,"name":"whisper-large-v3","category":"aud","size_bytes":24701693968u64,"seeds":2,
+             "leechers":1,"license":"Apache-2.0","source_url":"https://huggingface.co/openai/whisper-large-v3","verified":2},
+            {"infohash":H2,"name":"x","category":"new","seeds":1,"license":"MIT","source_url":"javascript:alert(1)","verified":1},
+            {"infohash":"nope","name":"y"}
+        ]);
+        let hits = parse_huggingbay(&body, "https://bay.example");
+        assert_eq!(hits.len(), 2);
+        let h = &hits[0];
+        assert_eq!((h.seeders, h.leechers, h.size_bytes), (2, 1, 24_701_693_968));
+        assert_eq!(h.category.as_deref(), Some("audio models"));
+        assert_eq!(
+            h.torrent_url.as_deref(),
+            Some("https://bay.example/torrent/08ada5a7a6183aae1e09d831df6748d566095a10.torrent")
+        );
+        assert_eq!(h.license.as_deref(), Some("Apache-2.0"));
+        assert_eq!(h.source_url.as_deref(), Some("https://huggingface.co/openai/whisper-large-v3"));
+        assert_eq!((h.verified, hits[1].verified), (Some(true), Some(false)));
+        assert_eq!((hits[1].source_url.as_deref(), hits[1].category.as_deref()), (None, Some("other")));
+        assert!(parse_huggingbay(&json!([]), "https://bay.example").is_empty());
     }
 
     #[test]
