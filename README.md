@@ -11,7 +11,7 @@ It is built on [librqbit](https://crates.io/crates/librqbit) and the official Ru
 
 | tool | what it does |
 |---|---|
-| `search` | Searches the indexers (apibay: everything; YTS: movies). The search runs through the VPN. It returns names, sizes, seeders and magnet links, best-seeded first. |
+| `search` | Searches the indexers (apibay: everything; YTS: movies; The Hugging Bay: AI models and datasets). The search runs through the VPN. It returns names, sizes, seeders and magnet links, best-seeded first. `SEARCH_PROVIDERS` limits it or turns it off; then the tool is not there. |
 | `queues` | Lists the queues: each one's folder, whether it seeds, and its seed limits. |
 | `add` | Adds a magnet link or an http(s) `.torrent` URL to a `queue`. Optional arguments: `folder` (a sub-folder inside the queue's folder), `paused`, `only_files`, `seed_policy`. |
 | `list` | Shows every torrent: queue, state, progress, speeds, peers, share ratio and ETA. Also `completed`: the latest torrents that left the client, and where their files are. |
@@ -29,6 +29,10 @@ A typical agent flow:
 4. `select_files` to pick some.
 5. `resume`.
 6. `list` until it shows up under `completed`, or `status` until `moved` is true.
+
+## AI models
+
+`huggingbay` searches [The Hugging Bay](https://thehuggingbay.io), which lists only models and datasets whose licences allow passing them on. Its results also have a `torrent_url`, which starts a download better than the magnet link where few people share, and say the `license`, the original's page (`source_url`), and whether the site compared the files with the original's checksums (`verified`). `SEARCH_PROVIDERS=huggingbay` searches nothing else. Its web seeds are not used, so a download needs a peer that has the files, and as of December 2026 there are few: `list` shows a torrent that nobody answers with `peers_live` 0. The files are then to be had from the original's page.
 
 ## Queues
 
@@ -71,7 +75,8 @@ Seed limits: a torrent's own limits come first, then its queue's, then the defau
 | `QUEUES_FILE` | – | The queues (see above). |
 | `PUID`, `PGID` | `65534` (nobody) | The user the service runs as, e.g. the owner of the media library. |
 | `UMASK` | `022` | Use `002` when the readers (Jellyfin, File Browser) share the group. |
-| `APIBAY_URL`, `YTS_URL` | `https://apibay.org`, `https://movies-api.accel.li` (YTS) | Indexer addresses, for when a mirror moves. |
+| `APIBAY_URL`, `YTS_URL`, `HUGGINGBAY_URL` | `https://apibay.org`, `https://movies-api.accel.li` (YTS), `https://thehuggingbay.io` | Indexer addresses, for when a mirror moves. |
+| `SEARCH_PROVIDERS` | all (`apibay,yts,huggingbay`) | Which indexers `search` may ask, separated by commas. Set but empty, or `none`: no search, and agents do not see the tool; `add` still takes magnet links and `.torrent` URLs. An unknown name stops the start. |
 | `STATE_DIR` | `/state` | Session, DHT and seed-policy state; keep it on a volume. |
 | `LISTEN` | `0.0.0.0:8080` | Serves `/mcp`, `/metrics` and `/health`. |
 | `PEER_PORT` | `6881` | Incoming peers (TCP) and DHT (UDP). Use the port your VPN forwards. |

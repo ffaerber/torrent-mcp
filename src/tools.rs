@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::metrics::Row;
 use crate::queue::{Queue, Queues, clean_up, place_files};
-use crate::search::{PROVIDERS, Search};
+use crate::search::Search;
 use crate::seed::{Completed, Policy, Store};
 
 pub fn now() -> u64 {
@@ -320,8 +320,8 @@ pub struct AddArgs {
 pub struct SearchArgs {
     /// What to look for, e.g. "Sintel 2010" or "debian 13 netinst".
     pub query: String,
-    /// Which indexers to ask: "apibay" (everything) and/or "yts" (movies
-    /// only). Default: all of them.
+    /// Which indexers to ask: "apibay" (everything), "yts" (movies only)
+    /// and/or "huggingbay" (AI models and datasets with an open licence). Default: all that are enabled here.
     pub providers: Option<Vec<String>>,
     /// Most results to return, best-seeded first. Default 20, at most 100.
     pub limit: Option<usize>,
@@ -387,16 +387,20 @@ pub struct Tools {
 #[tool_router]
 impl Tools {
     pub fn new(engine: Arc<Engine>) -> Self {
-        Self { engine, tool_router: Self::tool_router() }
+        let mut tool_router = Self::tool_router();
+        if engine.search.providers.is_empty() {
+            tool_router.remove_route("search");
+        }
+        Self { engine, tool_router }
     }
 
-    #[tool(description = "Search torrent indexers. The search goes out through the VPN. Returns names, sizes, seeders and a magnet link to pass to `add`, best-seeded first.")]
+    #[tool(description = "Search torrent indexers. The search goes out through the VPN. Returns names, sizes, seeders and what to pass to `add`: the torrent_url if there is one, else the magnet link; best-seeded first.")]
     async fn search(&self, Parameters(a): Parameters<SearchArgs>) -> Result<CallToolResult, ErrorData> {
         let query = a.query.trim();
         if query.is_empty() {
             return fail("query is empty");
         }
-        let providers = a.providers.unwrap_or_else(|| PROVIDERS.iter().map(|p| p.to_string()).collect());
+        let providers = a.providers.unwrap_or_else(|| self.engine.search.providers.clone());
         let limit = a.limit.unwrap_or(20).clamp(1, 100);
         let (hits, errors) = self.engine.search.run(query, &providers, limit).await;
         if hits.is_empty() && !errors.is_empty() {
@@ -613,15 +617,19 @@ impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("torrent-mcp", env!("CARGO_PKG_VERSION")))
-            .with_instructions(
-            "BitTorrent downloader. Find torrents with search (it runs through the VPN), then add a \
-             magnet link or .torrent URL to a queue (see queues: e.g. a Jellyfin library for movies \
-             or shows, or plain files for File Browser). Watch it with list/status and pick files \
-             with select_files. Once finished, its files move to the queue's folder; depending on \
-             the queue it then seeds from there until its seed limit (share ratio and/or hours) \
-             or leaves the client at once. Either way the files stay, and list shows it under \
-             completed.",
-        )
+            .with_instructions(format!(
+                "BitTorrent downloader. {} to a queue (see queues: e.g. a Jellyfin library for movies \
+                 or shows, or plain files for File Browser). Watch it with list/status and pick files \
+                 with select_files. Once finished, its files move to the queue's folder; depending on \
+                 the queue it then seeds from there until its seed limit (share ratio and/or hours) \
+                 or leaves the client at once. Either way the files stay, and list shows it under \
+                 completed.",
+                if self.engine.search.providers.is_empty() {
+                    "Add a magnet link or .torrent URL"
+                } else {
+                    "Find torrents with search (it runs through the VPN), then add a magnet link or .torrent URL"
+                }
+            ))
     }
 }
 
