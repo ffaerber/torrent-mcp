@@ -14,6 +14,27 @@ use serde_json::Value;
 
 pub const PROVIDERS: &[&str] = &["apibay", "yts"];
 
+/// The providers to search, from SEARCH_PROVIDERS: unset means all of them,
+/// empty or "none" means no search at all.
+pub fn enabled(setting: Option<&str>) -> Result<Vec<String>, String> {
+    let Some(s) = setting else {
+        return Ok(PROVIDERS.iter().map(|p| p.to_string()).collect());
+    };
+    if s.trim().eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for name in s.split(',').map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()) {
+        if !PROVIDERS.contains(&name.as_str()) {
+            return Err(format!("unknown provider {name:?}; known: {}", PROVIDERS.join(", ")));
+        }
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
 /// Well-known open trackers, added to magnets built from a bare info hash
 /// (DHT finds peers without them too, just slower).
 const TRACKERS: &[&str] = &[
@@ -146,17 +167,29 @@ pub struct Search {
     http: reqwest::Client,
     apibay: String,
     yts: String,
+    /// The providers that may be searched; none: there is no search tool.
+    pub providers: Vec<String>,
 }
 
 impl Search {
-    pub fn new(bind_device: Option<&str>, apibay: String, yts: String) -> anyhow::Result<Search> {
+    pub fn new(
+        bind_device: Option<&str>,
+        apibay: String,
+        yts: String,
+        providers: Vec<String>,
+    ) -> anyhow::Result<Search> {
         let mut b = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("torrent-mcp/", env!("CARGO_PKG_VERSION")));
         if let Some(dev) = bind_device {
             b = b.interface(dev);
         }
-        Ok(Search { http: b.build()?, apibay: apibay.trim_end_matches('/').into(), yts: yts.trim_end_matches('/').into() })
+        Ok(Search {
+            http: b.build()?,
+            apibay: apibay.trim_end_matches('/').into(),
+            yts: yts.trim_end_matches('/').into(),
+            providers,
+        })
     }
 
     async fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
@@ -169,6 +202,9 @@ impl Search {
     }
 
     async fn one(&self, provider: &str, query: &str) -> Result<Vec<Hit>, String> {
+        if !self.providers.iter().any(|p| p == provider) {
+            return Err(format!("not searched here; available: {}", self.providers.join(", ")));
+        }
         match provider {
             "apibay" => Ok(parse_apibay(&self.get(&format!("{}/q.php", self.apibay), &[("q", query)]).await?)),
             "yts" => Ok(parse_yts(
@@ -212,6 +248,25 @@ mod tests {
 
     const H1: &str = "08ADA5A7A6183AAE1E09D831DF6748D566095A10";
     const H2: &str = "c9e15763f722f23e98a29decdfae341b98d53056";
+
+    #[test]
+    fn enabled_providers() {
+        let of = |s| enabled(s).unwrap();
+        assert_eq!(of(None), PROVIDERS);
+        assert_eq!(of(Some(" YTS, yts ,")), ["yts"]);
+        for off in ["", " ", "none", "None"] {
+            assert!(of(Some(off)).is_empty(), "{off:?}");
+        }
+        assert!(enabled(Some("yts,nope")).unwrap_err().contains("nope"));
+    }
+
+    #[tokio::test]
+    async fn asks_only_enabled_providers() {
+        let s = Search::new(None, "http://127.0.0.1:9".into(), "http://127.0.0.1:9".into(), vec!["yts".into()]).unwrap();
+        let (hits, errors) = s.run("x", &["apibay".into()], 5).await;
+        assert!(hits.is_empty());
+        assert_eq!(errors, ["apibay: not searched here; available: yts"]);
+    }
 
     #[test]
     fn apibay() {
